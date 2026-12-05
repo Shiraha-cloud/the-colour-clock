@@ -28,10 +28,12 @@ public class MainActivity extends Activity {
         clock.restoreMode(getSharedPreferences(ClockView.PREFS, MODE_PRIVATE)
                 .getInt(ClockView.PREF_MODE, ClockView.MODE_TIME));
         setContentView(clock);
+        clock.requestFocus();
         allowReversePortrait();
         allowDisplayCutout();
         installInsets();
         applyImmersive();
+        keepScreenOnForTelevision();
     }
 
     @Override
@@ -40,6 +42,9 @@ public class MainActivity extends Activity {
         // Picks up a time zone or night mode that changed while we were paused.
         clock.onEnvironmentChanged(getResources().getConfiguration());
         applyImmersive();
+        keepScreenOnForTelevision();
+        // A remote hands focus back to the window, not to a view, when the app is resumed.
+        clock.requestFocus();
         clock.startTicking();
     }
 
@@ -53,6 +58,22 @@ public class MainActivity extends Activity {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         clock.onEnvironmentChanged(newConfig);
+        keepScreenOnForTelevision();
+    }
+
+    /**
+     * A clock on a television is the one app you want to keep looking at, and Android TV puts its
+     * screensaver over an idle remote after a minute. This is a window flag, so it asks for no
+     * permission and dies with the activity; a handset keeps its normal sleep behaviour.
+     */
+    private void keepScreenOnForTelevision() {
+        boolean television = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION;
+        if (television) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     @Override

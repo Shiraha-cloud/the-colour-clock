@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Android TV home screen asks for a 320x180dp banner. Built from shapes rather than a bitmap
+  so it costs a few hundred bytes: the three header discs and their rule, on a sweep of the ring.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size
+                android:width="320dp"
+                android:height="180dp" />
+            <gradient
+                android:angle="0"
+                android:centerColor="#FFB0197C"
+                android:endColor="#FF12897E"
+                android:startColor="#FF1B1F6B"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item
+        android:bottom="81dp"
+        android:left="24dp"
+        android:right="278dp"
+        android:top="81dp">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+    <item
+        android:bottom="81dp"
+        android:left="54dp"
+        android:right="248dp"
+        android:top="81dp">
+        <shape android:shape="oval">
+            <solid android:color="#B3FFFFFF" />
+        </shape>
+    </item>
+    <item
+        android:bottom="81dp"
+        android:left="84dp"
+        android:right="218dp"
+        android:top="81dp">
+        <shape android:shape="oval">
+            <solid android:color="#80FFFFFF" />
+        </shape>
+    </item>
+    <item
+        android:bottom="89dp"
+        android:left="114dp"
+        android:right="24dp"
+        android:top="89dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#4DFFFFFF" />
+        </shape>
+    </item>
+</layer-list>

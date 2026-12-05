@@ -2,8 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Zero permissions: the clock only reads the system clock. -->
+
+    <!-- A television has no touch screen, and the leanback launcher only lists apps that say they
+         can run on one; both stay optional so phones, tablets and TVs share this single APK. -->
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+
     <application
         android:allowBackup="true"
+        android:banner="@drawable/tv_banner"
         android:hardwareAccelerated="true"
         android:hasFragileUserData="false"
         android:icon="@mipmap/ic_launcher"
@@ -21,6 +32,11 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The TV home screen looks for this one instead, and ignores the phone tile. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
     </application>

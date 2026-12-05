@@ -19,6 +19,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextPaint;
 import android.util.TypedValue;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -74,20 +75,24 @@ public class ClockView extends View {
     private static final int ABOUT_TOP_DP = 96;
     private static final int MENU_WIDTH_DP = 300;
 
-    private static final int HIT_NONE = 0;
-    private static final int HIT_INFO = 1;
-    private static final int HIT_TIME = 2;
-    private static final int HIT_COLOUR = 3;
-    private static final int HIT_READOUT = 4;
-    private static final int HIT_CREDIT = 5;
-    private static final int HIT_FONT = 6;
-    private static final int HIT_SIZE = 7;
-    private static final int HIT_SLIDER = 8;
-    private static final int HIT_MENU = 9;
-    private static final int HIT_STYLE_HEX = 10;
-    private static final int HIT_STYLE_RING = 11;
-    private static final int HIT_PERIOD = 12;
-    private static final int HIT_BEHIND_MENU = 13;
+    // Package private so the remote tests can say which control the pointer is on.
+    static final int HIT_NONE = 0;
+    static final int HIT_INFO = 1;
+    static final int HIT_TIME = 2;
+    static final int HIT_COLOUR = 3;
+    static final int HIT_READOUT = 4;
+    static final int HIT_CREDIT = 5;
+    static final int HIT_FONT = 6;
+    static final int HIT_SIZE = 7;
+    static final int HIT_SLIDER = 8;
+    static final int HIT_MENU = 9;
+    static final int HIT_STYLE_HEX = 10;
+    static final int HIT_STYLE_RING = 11;
+    static final int HIT_PERIOD = 12;
+    static final int HIT_BEHIND_MENU = 13;
+
+    /** Remote focus, before the first key. Focus reuses the HIT_* ids so one tap does both jobs. */
+    static final int FOCUS_NONE = -1;
 
     private static final String URL_DESIGNER = "https://www.designwithjack.com";
     private static final String URL_FONT = "https://cotypefoundry.com/our-fonts/aeonik-mono/";
@@ -138,6 +143,7 @@ public class ClockView extends View {
     private final RectF readoutRect = new RectF();
     /** Reused by the menu slide so the 16 fps draw pass still allocates nothing. */
     private final RectF scratchRect = new RectF();
+    private final RectF ringRect = new RectF();
     private final char[] timeChars = "00:00:00".toCharArray();
     /** Reused so the 16 fps draw pass allocates nothing. */
     private final Paint.FontMetrics fm = new Paint.FontMetrics();
@@ -150,6 +156,7 @@ public class ClockView extends View {
     private int mode = MODE_TIME;
     private int prevMode = MODE_TIME;
     private int pressed = HIT_NONE;
+    private int focus = FOCUS_NONE;
     private int scalePercent = SCALE_DEFAULT;
     private int style = STYLE_DEFAULT;
     private int periodStop = PERIOD_STOP_DEFAULT;
@@ -157,6 +164,11 @@ public class ClockView extends View {
     private boolean night;
     private boolean wide;
     private boolean ticking;
+    /** A TV clips its outer few percent, so the content starts further in on one. */
+    private boolean television;
+    /** Only drawn after a key: a finger does not need a cursor. */
+    private boolean keysInUse;
+    private boolean backEaten;
 
     private String hex = "000000";
     private String hexLabel = "#000000";
@@ -192,10 +204,15 @@ public class ClockView extends View {
         super(context);
         setClickable(true);
         setFocusable(true);
+        // A handset paired with a bluetooth remote still starts in touch mode, where a plain
+        // focusable view is refused focus and the keys would never reach onKeyDown.
+        setFocusableInTouchMode(true);
         setContentDescription(context.getString(R.string.app_name));
 
-        night = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
+        Configuration config = context.getResources().getConfiguration();
+        night = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        television = (config.uiMode & Configuration.UI_MODE_TYPE_MASK)
+                == Configuration.UI_MODE_TYPE_TELEVISION;
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         scalePercent = prefs.getInt(PREF_SCALE, SCALE_DEFAULT);
         style = prefs.getInt(PREF_STYLE, STYLE_DEFAULT);
@@ -308,6 +325,25 @@ public class ClockView extends View {
         return menuPanel.isOpen();
     }
 
+    /** Which control the remote is pointing at, or FOCUS_NONE before the first key. */
+    int getFocus() {
+        return focus;
+    }
+
+    /** A ring is only worth drawing once a key has been used and something is focused. */
+    boolean showsRing() {
+        return keysInUse && focus != FOCUS_NONE;
+    }
+
+    boolean isTelevision() {
+        return television;
+    }
+
+    /** The box layout() keeps every glyph inside; the colour deliberately ignores it. */
+    RectF contentBounds() {
+        return new RectF(contentRect);
+    }
+
     /** Readout size as a percentage of the base 17.5vmin; the fit clamps still have the last word. */
     public int getTextScale() {
         return scalePercent;
@@ -344,6 +380,13 @@ public class ClockView extends View {
     /** Night mode, density or font metrics moved; the Calendar is rebuilt so time zones land too. */
     public void onEnvironmentChanged(Configuration config) {
         night = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        boolean tv = (config.uiMode & Configuration.UI_MODE_TYPE_MASK)
+                == Configuration.UI_MODE_TYPE_TELEVISION;
+        if (tv != television) {
+            television = tv;
+            // Cast to a television, or back to a handset, and the safe edges move with it.
+            settleFocus();
+        }
         calendar = null;
         refreshPalette();
         relayout();
@@ -667,11 +710,14 @@ public class ClockView extends View {
         aboutGap = wide ? dp(24f) : dp(16f);
 
         // The colour itself runs to every edge of the screen; these four bound only the
-        // content, so nothing important sits under a status bar, a nav bar or a cutout.
-        contentLeft = outer + safeL;
-        contentTop = outer + safeT;
-        contentRight = w - outer - safeR;
-        contentBottom = h - outer - safeB;
+        // content, so nothing important sits under a status bar, a nav bar or a cutout. A TV
+        // may clip its outer few percent, so on one the content starts further in.
+        float overscanX = television ? Math.max(dp(20f), w * 0.03f) : 0f;
+        float overscanY = television ? Math.max(dp(20f), h * 0.03f) : 0f;
+        contentLeft = outer + safeL + overscanX;
+        contentTop = outer + safeT + overscanY;
+        contentRight = w - outer - safeR - overscanX;
+        contentBottom = h - outer - safeB - overscanY;
         contentRect.set(contentLeft, contentTop, contentRight, contentBottom);
         float contentW = contentRight - contentLeft;
 
@@ -955,6 +1001,7 @@ public class ClockView extends View {
         drawMenuButton(canvas);
         drawSizeButton(canvas);
         drawInfo(canvas);
+        drawCardFocus(canvas, 1f - open);
 
         float content = 1f - open;
         if (content > 0.01f) {
@@ -1088,6 +1135,7 @@ public class ClockView extends View {
                 left, dy, amount);
         // A period that is not in use still answers a drag, it just asks for less attention.
         drawPeriodTrack(canvas, dy, amount * (style == STYLE_RING ? 1f : 0.45f));
+        drawMenuFocus(canvas, dy, amount);
     }
 
     private void drawModeRow(Canvas canvas, RectF row, String label, boolean selected, int hit,
@@ -1356,6 +1404,15 @@ public class ClockView extends View {
             canvas.drawLine(right, ruleY, right - dp(6f), ruleY + dp(4f), strokePaint);
         }
         creditRect.set(left, baseline - creditPaint.getTextSize() * 1.5f, right, baseline + dp(8f));
+
+        if (showsRing()) {
+            RectF link = focus == HIT_CREDIT ? creditRect : focus == HIT_FONT ? fontRect : null;
+            if (link != null) {
+                float pad = dp(8f);
+                rectRing(canvas, link.left - pad, link.top - dp(5f), link.right + pad,
+                        link.bottom + dp(5f), ink, dp(13f), open);
+            }
+        }
     }
 
     private float drawTrackedCentered(Canvas canvas, String text, float centerX, float baseline,
@@ -1383,6 +1440,272 @@ public class ClockView extends View {
         return width;
     }
 
+    // ---------------------------------------------------------------- remote control
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        // On a television the remote is the only pointer, so keys have to land here from the first
+        // frame rather than only after somebody happens to press one.
+        requestFocus();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        boolean handled;
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+                handled = moveFocus(-1);
+                break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                handled = moveFocus(1);
+                break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                handled = nudge(-1);
+                break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                handled = nudge(1);
+                break;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                keysInUse = true;
+                if (indexOf(focusables(), focus) < 0) {
+                    // Touch may have moved the screen out from under the pointer, so the first
+                    // press only re-points: a centre key must never fire what the user cannot see.
+                    focus = FOCUS_NONE;
+                    handled = moveFocus(1);
+                } else {
+                    performClick();
+                    activate(focus);
+                    handled = true;
+                }
+                break;
+            case KeyEvent.KEYCODE_MENU:
+                keysInUse = true;
+                togglePanel(HIT_MENU);
+                focus = menuPanel.isOpen() ? HIT_STYLE_RING : HIT_MENU;
+                settleFocus();
+                handled = true;
+                break;
+            case KeyEvent.KEYCODE_BACK:
+                handled = closePanel();
+                break;
+            default:
+                return super.onKeyDown(keyCode, event);
+        }
+        if (handled) {
+            invalidate();
+        }
+        return handled;
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && backEaten) {
+            // Both halves have to go: an unconsumed lift would let the activity quit anyway.
+            backEaten = false;
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    /**
+     * What a remote can point at, in the order the screen reads: the three header discs, then
+     * whatever the open panel adds. The discs are drawn whichever panel is open, so they stay
+     * reachable and there is always a way out besides Back.
+     */
+    private int[] focusables() {
+        if (menuPanel.isOpen()) {
+            return reachable(HIT_STYLE_RING, HIT_STYLE_HEX, HIT_PERIOD);
+        }
+        if (sizePanel.isOpen()) {
+            return reachable(HIT_SLIDER);
+        }
+        if (aboutPanel.isOpen()) {
+            // The two links open a browser, which a television does not have, so on one they are
+            // left out rather than focused into a dead end.
+            return television ? reachable() : reachable(HIT_CREDIT, HIT_FONT);
+        }
+        if (style == STYLE_HEX) {
+            return reachable(HIT_TIME, HIT_COLOUR);
+        }
+        return reachable();
+    }
+
+    private int[] reachable(int... panelHits) {
+        int[] list = new int[3 + panelHits.length];
+        list[0] = HIT_MENU;
+        list[1] = HIT_SIZE;
+        list[2] = HIT_INFO;
+        System.arraycopy(panelHits, 0, list, 3, panelHits.length);
+        return list;
+    }
+
+    private boolean moveFocus(int dir) {
+        int[] list = focusables();
+        if (list.length == 0) {
+            return false;
+        }
+        keysInUse = true;
+        int at = indexOf(list, focus);
+        // A focus that is no longer in the list (the first key, or a panel that just closed)
+        // restarts at whichever end the key points to.
+        focus = at < 0 ? list[dir > 0 ? 0 : list.length - 1]
+                : list[(at + dir + list.length) % list.length];
+        invalidate();
+        return true;
+    }
+
+    /** Left and right mean one step of the track under the pointer, and move focus anywhere else. */
+    private boolean nudge(int dir) {
+        keysInUse = true;
+        if (focus == HIT_PERIOD) {
+            // The same bargain as a finger grabbing it: the track asks for the ring, then moves.
+            setStyle(STYLE_RING);
+            setPeriodStop(periodStop + dir, true);
+            return true;
+        }
+        if (focus == HIT_SLIDER) {
+            setScale(scalePercent + dir * SCALE_STEP, true);
+            return true;
+        }
+        return moveFocus(dir);
+    }
+
+    private void activate(int hit) {
+        if (hit == HIT_PERIOD) {
+            setStyle(STYLE_RING);
+            return;
+        }
+        if (hit == HIT_SLIDER || hit == FOCUS_NONE) {
+            // A track has no centre action; it only answers left and right.
+            return;
+        }
+        handleTap(hit);
+        if (menuPanel.isOpen() && hit == HIT_MENU) {
+            focus = HIT_STYLE_RING;
+        } else if (sizePanel.isOpen() && hit == HIT_SIZE) {
+            focus = HIT_SLIDER;
+        } else if (aboutPanel.isOpen() && hit == HIT_INFO && !television) {
+            focus = HIT_CREDIT;
+        }
+        settleFocus();
+    }
+
+    /** Back steps out of one panel at a time; with none open the activity quits as usual. */
+    private boolean closePanel() {
+        keysInUse = true;
+        Panel open = menuPanel.isOpen() ? menuPanel
+                : sizePanel.isOpen() ? sizePanel
+                : aboutPanel.isOpen() ? aboutPanel : null;
+        if (open == null) {
+            return false;
+        }
+        open.setOpen(false);
+        focus = open == menuPanel ? HIT_MENU : open == sizePanel ? HIT_SIZE : HIT_INFO;
+        backEaten = true;
+        wake();
+        return true;
+    }
+
+    /** Keeps the pointer on something that exists, after any change that could orphan it. */
+    private void settleFocus() {
+        if (focus == FOCUS_NONE) {
+            return;
+        }
+        int[] list = focusables();
+        if (indexOf(list, focus) < 0) {
+            int owner = ownerDisc(focus);
+            focus = indexOf(list, owner) < 0 ? (list.length == 0 ? FOCUS_NONE : list[0]) : owner;
+        }
+        invalidate();
+    }
+
+    /** The disc a panel item belongs to, so closing a panel leaves the pointer where it came from. */
+    private static int ownerDisc(int hit) {
+        if (hit == HIT_SLIDER) {
+            return HIT_SIZE;
+        }
+        if (hit == HIT_CREDIT || hit == HIT_FONT) {
+            return HIT_INFO;
+        }
+        return HIT_MENU;
+    }
+
+    private static int indexOf(int[] list, int value) {
+        for (int i = 0; i < list.length; i++) {
+            if (list[i] == value) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The ring stands in for the pointer a remote does not have, in the ink that was already
+     * picked to read well on whatever is behind it.
+     */
+    private void rectRing(Canvas canvas, float left, float top, float right, float bottom,
+                          int colour, float radius, float amount) {
+        if (amount <= 0.01f) {
+            return;
+        }
+        shape.reset();
+        // The RectF form of addRoundRect is the one that exists on 4.0; the float one is API 21.
+        ringRect.set(left, top, right, bottom);
+        shape.addRoundRect(ringRect, radius, radius, Path.Direction.CW);
+        strokePaint.setColor(colour);
+        strokePaint.setAlpha(Math.round(235 * amount));
+        strokePaint.setStrokeWidth(dp(2f));
+        canvas.drawPath(shape, strokePaint);
+    }
+
+    /** A rounded rect wide enough to be a circle: the discs get the same treatment as the rows. */
+    private void discRing(Canvas canvas, RectF disc, int colour, float amount) {
+        float pad = dp(5f);
+        rectRing(canvas, disc.left - pad, disc.top - pad, disc.right + pad, disc.bottom + pad,
+                colour, (disc.width() + pad * 2f) / 2f, amount);
+    }
+
+    /** Rings for the controls drawn on the colour card, while it is still the clipping region. */
+    private void drawCardFocus(Canvas canvas, float content) {
+        if (!showsRing()) {
+            return;
+        }
+        if (focus == HIT_MENU) {
+            discRing(canvas, menuDiscRect, cardInk, 1f);
+        } else if (focus == HIT_SIZE) {
+            discRing(canvas, sizeRect, cardInk, 1f);
+        } else if (focus == HIT_INFO) {
+            discRing(canvas, infoRect, cardInk, 1f);
+        } else if (focus == HIT_SLIDER) {
+            rectRing(canvas, contentLeft, trackY - dp(22f), contentRight, trackY + dp(22f),
+                    cardInk, dp(14f), content);
+        } else if (focus == HIT_TIME || focus == HIT_COLOUR) {
+            RectF pill = focus == HIT_TIME ? timeRect : colourRect;
+            float pad = dp(5f);
+            rectRing(canvas, pill.left - pad, pill.top - pad, pill.right + pad, pill.bottom + pad,
+                    cardInk, pill.height() / 2f + pad, content);
+        }
+    }
+
+    /** The menu card is its own surface, so its two rows and the track ring the card's ink. */
+    private void drawMenuFocus(Canvas canvas, float dy, float amount) {
+        if (!showsRing()) {
+            return;
+        }
+        float pad = dp(6f);
+        if (focus == HIT_STYLE_RING || focus == HIT_STYLE_HEX) {
+            RectF row = focus == HIT_STYLE_RING ? ringRowRect : hexRowRect;
+            rectRing(canvas, row.left + pad, row.top + dy + dp(3f), row.right - pad,
+                    row.bottom + dy - dp(3f), ink, dp(11f), amount);
+        } else if (focus == HIT_PERIOD) {
+            rectRing(canvas, periodRect.left + pad, periodLabelY - dp(13f) + dy,
+                    periodRect.right - pad, periodY + dp(16f) + dy, ink, dp(12f), amount);
+        }
+    }
+
     // ---------------------------------------------------------------- touch
 
     @Override
@@ -1392,6 +1715,8 @@ public class ClockView extends View {
         int action = event.getActionMasked();
 
         if (action == MotionEvent.ACTION_DOWN) {
+            // A finger is its own pointer, so the remote ring steps out of the way.
+            keysInUse = false;
             pressed = hitTest(x, y);
             if (pressed != HIT_NONE) {
                 if (pressed == HIT_SLIDER) {
